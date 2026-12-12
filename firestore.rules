@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && getUserData().role == 'super_admin';
+    }
+
+    function isCollegeAdmin(collegeId) {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        (getUserData().role == 'admin' && getUserData().collegeId == collegeId)
+      );
+    }
+
+    function isCollegeMember(collegeId) {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        exists(/databases/$(database)/documents/collegeMembers/$(collegeId + '_' + request.auth.uid))
+      );
+    }
+
+    // Users
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
+      allow create: if isSignedIn() && request.auth.uid == userId
+                    && request.resource.data.role == 'student';
+      allow update: if isSignedIn() && (
+        (request.auth.uid == userId && request.resource.data.role == resource.data.role) ||
+        isSuperAdmin()
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    // Colleges (publicly searchable for discovery)
+    match /colleges/{collegeId} {
+      allow read: if true;
+      allow create: if isSignedIn();
+      allow update: if isCollegeAdmin(collegeId);
+      allow delete: if isSuperAdmin();
+    }
+
+    // College Members
+    match /collegeMembers/{memberId} {
+      allow read: if isSignedIn() && (
+        isCollegeMember(resource.data.collegeId) || request.auth.uid == resource.data.userId
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if isCollegeAdmin(resource.data.collegeId) || request.auth.uid == resource.data.userId;
+      allow delete: if isCollegeAdmin(resource.data.collegeId) || request.auth.uid == resource.data.userId;
+    }
+
+    // Subcommunities
+    match /subcommunities/{subId} {
+      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow create, update: if isCollegeAdmin(request.resource.data.collegeId);
+      allow delete: if isCollegeAdmin(resource.data.collegeId);
+    }
+
+    // Community Posts
+    match /posts/{postId} {
+      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow create: if isSignedIn()
+                    && isCollegeMember(request.resource.data.collegeId)
+                    && request.resource.data.authorId == request.auth.uid;
+      allow update: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow delete: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid || isCollegeAdmin(resource.data.collegeId)
+      );
+    }
+
+    // Comments
+    match /comments/{commentId} {
+      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow create: if isSignedIn()
+                    && isCollegeMember(request.resource.data.collegeId)
+                    && request.resource.data.authorId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid || isCollegeAdmin(resource.data.collegeId)
+      );
+    }
+
+    // Student-shared Resources
+    match /resources/{resourceId} {
+      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow create: if isSignedIn()
+                    && isCollegeMember(request.resource.data.collegeId)
+                    && request.resource.data.uploadedBy == request.auth.uid;
+      allow update: if isSignedIn() && (
+        isCollegeMember(resource.data.collegeId)
+      );
+      allow delete: if isSignedIn() && (
+        resource.data.uploadedBy == request.auth.uid || isCollegeAdmin(resource.data.collegeId)
+      );
+    }
+
+    // Official Documents (Admin upload -> review -> approve -> publish -> AI)
+    match /officialDocuments/{docId} {
+      allow read: if isSignedIn() && (
+        (isCollegeMember(resource.data.collegeId) && resource.data.status == 'approved') ||
+        isCollegeAdmin(resource.data.collegeId)
+      );
+      allow create, update, delete: if isCollegeAdmin(request.resource.data.collegeId);
+    }
+
+    // Official Notices
+    match /notices/{noticeId} {
+      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow create, update, delete: if isCollegeAdmin(request.resource.data.collegeId);
+    }
+
+    // Official Deadlines
+    match /deadlines/{deadlineId} {
+      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow create, update, delete: if isCollegeAdmin(request.resource.data.collegeId);
+    }
+
+    // Personal Reminders (private to student)
+    match /personalReminders/{reminderId} {
+      allow read, update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // AI Conversation History (private to user)
+    match /conversations/{convId} {
+      allow read, update, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Reports
+    match /reports/{reportId} {
+      allow create: if isSignedIn() && request.resource.data.reportedBy == request.auth.uid;
+      allow read, update: if isSignedIn() && (
+        isCollegeAdmin(resource.data.collegeId) || isSuperAdmin()
+      );
+    }
+
+    // Invitations (1 permanent reusable link per college)
+    match /invitations/{inviteCode} {
+      allow read: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Admin Activity Logs
+    match /adminActivity/{logId} {
+      allow read: if isSignedIn() && (isCollegeAdmin(resource.data.collegeId) || isSuperAdmin());
+      allow create: if isSignedIn() && (isCollegeAdmin(request.resource.data.collegeId) || isSuperAdmin());
+    }
+
+    // Community Guidelines Acceptance
+    match /communityGuidelines/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+  }
+}
