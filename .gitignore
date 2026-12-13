@@ -8,3 +8,6 @@ functions/.env
 *.tsbuildinfo
 .firebase
 firebase-debug.log
+
+.vercel
+.env*
