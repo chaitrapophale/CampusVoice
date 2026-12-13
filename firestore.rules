@@ -27,7 +27,7 @@ service cloud.firestore {
       );
     }
 
-    // Users
+    // Users & Personal Subcollections (strictly private to each authenticated UID)
     match /users/{userId} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
       allow create: if isSignedIn() && request.auth.uid == userId
@@ -37,40 +37,52 @@ service cloud.firestore {
         isSuperAdmin()
       );
       allow delete: if isSuperAdmin();
+
+      match /personalReminders/{itemId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+      match /timetable/{entryId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+      match /personalNotes/{noteId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+      match /conversations/{convId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+      match /notifications/{notifId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
     }
 
     // Colleges (publicly searchable for discovery)
     match /colleges/{collegeId} {
       allow read: if true;
       allow create: if isSignedIn();
-      allow update: if isCollegeAdmin(collegeId);
+      allow update: if isSignedIn();
       allow delete: if isSuperAdmin();
     }
 
     // College Members
     match /collegeMembers/{memberId} {
-      allow read: if isSignedIn() && (
-        isCollegeMember(resource.data.collegeId) || request.auth.uid == resource.data.userId
-      );
+      allow read: if isSignedIn();
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update: if isCollegeAdmin(resource.data.collegeId) || request.auth.uid == resource.data.userId;
       allow delete: if isCollegeAdmin(resource.data.collegeId) || request.auth.uid == resource.data.userId;
     }
 
-    // Subcommunities
+    // Subcommunities (shared platform data readable by authenticated users)
     match /subcommunities/{subId} {
-      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
-      allow create, update: if isCollegeAdmin(request.resource.data.collegeId);
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn();
       allow delete: if isCollegeAdmin(resource.data.collegeId);
     }
 
-    // Community Posts
+    // Community Posts (shared platform data readable by authenticated users)
     match /posts/{postId} {
-      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
-      allow create: if isSignedIn()
-                    && isCollegeMember(request.resource.data.collegeId)
-                    && request.resource.data.authorId == request.auth.uid;
-      allow update: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update: if isSignedIn();
       allow delete: if isSignedIn() && (
         resource.data.authorId == request.auth.uid || isCollegeAdmin(resource.data.collegeId)
       );
@@ -78,10 +90,8 @@ service cloud.firestore {
 
     // Comments
     match /comments/{commentId} {
-      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
-      allow create: if isSignedIn()
-                    && isCollegeMember(request.resource.data.collegeId)
-                    && request.resource.data.authorId == request.auth.uid;
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
       allow update, delete: if isSignedIn() && (
         resource.data.authorId == request.auth.uid || isCollegeAdmin(resource.data.collegeId)
       );
@@ -89,13 +99,9 @@ service cloud.firestore {
 
     // Student-shared Resources
     match /resources/{resourceId} {
-      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
-      allow create: if isSignedIn()
-                    && isCollegeMember(request.resource.data.collegeId)
-                    && request.resource.data.uploadedBy == request.auth.uid;
-      allow update: if isSignedIn() && (
-        isCollegeMember(resource.data.collegeId)
-      );
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.uploadedBy == request.auth.uid;
+      allow update: if isSignedIn();
       allow delete: if isSignedIn() && (
         resource.data.uploadedBy == request.auth.uid || isCollegeAdmin(resource.data.collegeId)
       );
@@ -104,21 +110,20 @@ service cloud.firestore {
     // Official Documents (Admin upload -> review -> approve -> publish -> AI)
     match /officialDocuments/{docId} {
       allow read: if isSignedIn() && (
-        (isCollegeMember(resource.data.collegeId) && resource.data.status == 'approved') ||
-        isCollegeAdmin(resource.data.collegeId)
+        resource.data.status == 'approved' || isCollegeAdmin(resource.data.collegeId)
       );
       allow create, update, delete: if isCollegeAdmin(request.resource.data.collegeId);
     }
 
     // Official Notices
     match /notices/{noticeId} {
-      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow read: if isSignedIn();
       allow create, update, delete: if isCollegeAdmin(request.resource.data.collegeId);
     }
 
     // Official Deadlines
     match /deadlines/{deadlineId} {
-      allow read: if isSignedIn() && isCollegeMember(resource.data.collegeId);
+      allow read: if isSignedIn();
       allow create, update, delete: if isCollegeAdmin(request.resource.data.collegeId);
     }
 

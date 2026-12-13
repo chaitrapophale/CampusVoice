@@ -41,6 +41,10 @@ export const AssistantPage: React.FC = () => {
     deadlines,
     resources,
     posts,
+    reminders,
+    timetable,
+    personalNotes,
+    notifications,
     conversations,
     saveConversation,
     downloadResource,
@@ -60,6 +64,11 @@ export const AssistantPage: React.FC = () => {
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<ChatMessage[]>(messages);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   // Load conversation if ?conv= is passed
   useEffect(() => {
@@ -97,16 +106,35 @@ export const AssistantPage: React.FC = () => {
   };
 
   const speakText = (text: string, lang: 'en' | 'hi') => {
-    if (!voiceEnabled || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const clean = text.replace(/\*\*/g, '').replace(/[#•]/g, '');
-    const utterance = new SpeechSynthesisUtterance(clean.slice(0, 600));
-    utterance.lang = lang === 'hi' ? 'hi-IN' : 'en-IN';
-    utterance.rate = 1.02;
-    utterance.onstart = () => setVoiceState('speaking');
-    utterance.onend = () => setVoiceState('idle');
-    utterance.onerror = () => setVoiceState('idle');
-    window.speechSynthesis.speak(utterance);
+    if (!voiceEnabled || !('speechSynthesis' in window)) {
+      setVoiceState('idle');
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+      const clean = text
+        .replace(/\*\*/g, '')
+        .replace(/\*/g, '')
+        .replace(/`/g, '')
+        .replace(/[#•]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) {
+        setVoiceState('idle');
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(clean.slice(0, 750));
+      utterance.lang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+      utterance.rate = 1.0;
+      setVoiceState('speaking');
+      utterance.onstart = () => setVoiceState('speaking');
+      utterance.onend = () => setVoiceState('idle');
+      utterance.onerror = () => setVoiceState('idle');
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setVoiceState('idle');
+    }
   };
 
   const handleSend = async (customText?: string) => {
@@ -119,6 +147,7 @@ export const AssistantPage: React.FC = () => {
     setVoiceError('');
     setVoiceState('processing');
 
+    const priorMessages = messagesRef.current;
     const userMsg: ChatMessage = {
       id: `m-${Date.now()}`,
       role: 'user',
@@ -126,49 +155,65 @@ export const AssistantPage: React.FC = () => {
       timestamp: new Date().toISOString(),
     };
 
-    const nextMessages = [...messages, userMsg];
+    const nextMessages = [...priorMessages, userMsg];
+    messagesRef.current = nextMessages;
     setMessages(nextMessages);
 
-    const response = await queryCampusAssistant({
-      collegeId: user.collegeId,
-      query: queryText,
-      language,
-      conversationHistory: nextMessages.map((m) => ({ role: m.role, content: m.content })),
-      localData: {
-        officialDocuments,
-        notices,
-        deadlines,
-        resources,
-        posts,
-      },
-    });
+    try {
+      const response = await queryCampusAssistant({
+        collegeId: user.collegeId,
+        query: queryText,
+        language,
+        conversationHistory: priorMessages.map((m) => ({ role: m.role, content: m.content })),
+        userProfile: user,
+        personalData: {
+          reminders,
+          timetable,
+          notes: personalNotes,
+          notifications,
+        },
+        localData: {
+          officialDocuments,
+          notices,
+          deadlines,
+          resources,
+          posts,
+        },
+      });
 
-    const assistantMsg: ChatMessage = {
-      id: `m-${Date.now() + 1}`,
-      role: 'assistant',
-      content: response.answer,
-      sources: response.sources,
-      timestamp: new Date().toISOString(),
-    };
+      const assistantMsg: ChatMessage = {
+        id: `m-${Date.now() + 1}`,
+        role: 'assistant',
+        content: response.answer,
+        sources: response.sources,
+        timestamp: new Date().toISOString(),
+      };
 
-    const finalMessages = [...nextMessages, assistantMsg];
-    setMessages(finalMessages);
+      const finalMessages = [...nextMessages, assistantMsg];
+      messagesRef.current = finalMessages;
+      setMessages(finalMessages);
 
-    const conv: AIConversation = {
-      id: activeConvId,
-      userId: user.uid,
-      collegeId: user.collegeId,
-      title: finalMessages[0]?.content.slice(0, 65) || 'CampusVoice Conversation',
-      language,
-      messages: finalMessages,
-      createdAt: finalMessages[0]?.timestamp || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    saveConversation(conv);
+      if (voiceEnabled) {
+        speakText(response.answer, language);
+      } else {
+        setVoiceState('idle');
+      }
 
-    if (voiceEnabled) {
-      speakText(response.answer, language);
-    } else {
+      const conv: AIConversation = {
+        id: activeConvId,
+        userId: user.uid,
+        collegeId: user.collegeId,
+        title: finalMessages[0]?.content.slice(0, 65) || 'CampusVoice Conversation',
+        language,
+        messages: finalMessages,
+        createdAt: finalMessages[0]?.timestamp || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      saveConversation(conv).catch(() => {});
+    } catch (err) {
+      setVoiceError(
+        err instanceof Error ? err.message : 'Unable to reach Gemini AI. Please retry.'
+      );
       setVoiceState('idle');
     }
   };
@@ -201,7 +246,12 @@ export const AssistantPage: React.FC = () => {
       rec.interimResults = false;
       rec.maxAlternatives = 1;
       rec.onresult = (event) => {
-        const transcript = event.results?.[0]?.[0]?.transcript;
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
         if (transcript) {
           handleSend(transcript);
         } else {
@@ -463,6 +513,27 @@ export const AssistantPage: React.FC = () => {
                 )}
               </div>
             ))
+          )}
+          {voiceState === 'processing' && (
+            <div className="flex items-start">
+              <div className="px-4 py-3 rounded-2xl rounded-bl-sm bg-[#FAF8FF] dark:bg-[#1C172B] border border-[#E8E4F3] dark:border-[#2B2442] text-xs font-medium text-[#6D28D9] dark:text-[#C4B5FD] flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#6D28D9] animate-ping" />
+                Gemini is thinking...
+              </div>
+            </div>
+          )}
+          {voiceError && voiceState !== 'processing' && (
+            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-3 text-xs text-rose-700 dark:text-rose-300">
+              <span>{voiceError}</span>
+              {lastQuery && (
+                <button
+                  onClick={() => handleSend(lastQuery)}
+                  className="px-3 py-1 rounded-lg bg-rose-600 text-white font-semibold shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           )}
           <div ref={chatEndRef} />
         </div>

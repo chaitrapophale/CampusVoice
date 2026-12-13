@@ -1,31 +1,63 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Building2, Lock, Mail, Sparkles, User } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, Lock, Mail, Sparkles, User } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { useApp } from '@/context/AppContext';
 
 export const AuthPage: React.FC = () => {
-  const { colleges, loginWithEmail, registerUser, loginDemoUser, isFirebaseMode } = useApp();
+  const {
+    user,
+    authLoading,
+    loginWithEmail,
+    registerUser,
+    sendPasswordReset,
+    loginDemoUser,
+    isFirebaseMode,
+  } = useApp();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [loginPath, setLoginPath] = useState<'college' | 'personal'>('college');
+  useEffect(() => {
+    if (!authLoading && user) {
+      navigate(user.onboardingCompleted === false ? '/onboarding' : '/dashboard', {
+        replace: true,
+      });
+    }
+  }, [user, authLoading, navigate]);
+
+  const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('login');
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [collegeId, setCollegeId] = useState(colleges[0]?.id || '');
-  const [branch, setBranch] = useState(colleges[0]?.branches[0] || 'CSE');
-  const [academicYear, setAcademicYear] = useState(colleges[0]?.academicYears[0] || 'First Year');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
-  const selectedCollege = colleges.find((c) => c.id === collegeId) || colleges[0];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!email.trim() || !password.trim()) {
+    setSuccessMsg('');
+
+    if (mode === 'reset') {
+      if (!email.trim()) {
+        setError('Please enter your registered email address.');
+        return;
+      }
+      setSubmitting(true);
+      const res = await sendPasswordReset(email);
+      setSubmitting(false);
+      if (!res.ok) {
+        setError(res.error || 'Could not send password reset email.');
+        return;
+      }
+      setSuccessMsg('Password reset link sent! Please check your inbox.');
+      return;
+    }
+
+    if (!email.trim() || !password) {
       setError('Please enter your email and password.');
       return;
     }
@@ -45,21 +77,28 @@ export const AuthPage: React.FC = () => {
         setError('Please enter your full name.');
         return;
       }
+      if (password.length < 6) {
+        setSubmitting(false);
+        setError('Password must be at least 6 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setSubmitting(false);
+        setError('Passwords do not match.');
+        return;
+      }
+
       const res = await registerUser({
-        name,
-        email,
+        name: name.trim(),
+        email: email.trim(),
         password,
-        loginType: loginPath,
-        collegeId,
-        branch,
-        academicYear,
       });
       setSubmitting(false);
       if (!res.ok) {
         setError(res.error || 'Registration failed.');
         return;
       }
-      navigate('/dashboard');
+      navigate('/onboarding');
     }
   };
 
@@ -88,6 +127,7 @@ export const AuthPage: React.FC = () => {
             onClick={() => {
               setMode('login');
               setError('');
+              setSuccessMsg('');
             }}
             className={`flex-1 py-2 text-sm font-semibold rounded-xl transition ${
               mode === 'login'
@@ -102,6 +142,7 @@ export const AuthPage: React.FC = () => {
             onClick={() => {
               setMode('signup');
               setError('');
+              setSuccessMsg('');
             }}
             className={`flex-1 py-2 text-sm font-semibold rounded-xl transition ${
               mode === 'signup'
@@ -111,45 +152,6 @@ export const AuthPage: React.FC = () => {
           >
             Create Account
           </button>
-        </div>
-
-        {/* Auth Path Switcher: College Login vs Personal Login */}
-        <div className="mb-5">
-          <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-            Authentication Path
-          </label>
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => setLoginPath('college')}
-              className={`p-3 rounded-2xl border text-left transition ${
-                loginPath === 'college'
-                  ? 'border-[#6D28D9] bg-[#FAF8FF] dark:bg-[#241B3E]'
-                  : 'border-[#E8E4F3] dark:border-[#2B2442]'
-              }`}
-            >
-              <Building2 className="w-4 h-4 text-[#6D28D9] dark:text-[#A78BFA] mb-1" />
-              <div className="text-xs font-bold text-slate-900 dark:text-white">College Login</div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                College email & branch
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLoginPath('personal')}
-              className={`p-3 rounded-2xl border text-left transition ${
-                loginPath === 'personal'
-                  ? 'border-[#6D28D9] bg-[#FAF8FF] dark:bg-[#241B3E]'
-                  : 'border-[#E8E4F3] dark:border-[#2B2442]'
-              }`}
-            >
-              <User className="w-4 h-4 text-[#6D28D9] dark:text-[#A78BFA] mb-1" />
-              <div className="text-xs font-bold text-slate-900 dark:text-white">Personal Login</div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Gmail / personal email
-              </div>
-            </button>
-          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -162,9 +164,10 @@ export const AuthPage: React.FC = () => {
                 <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                 <input
                   type="text"
+                  autoComplete="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g., Aarav Sharma"
+                  placeholder="e.g., Priya Nair"
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
                 />
               </div>
@@ -173,105 +176,104 @@ export const AuthPage: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              {loginPath === 'college' ? 'College Email' : 'Personal Email'}
+              Email Address
             </label>
             <div className="relative">
               <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input
                 type="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={
-                  loginPath === 'college' ? 'student@college.edu' : 'you@gmail.com'
-                }
+                placeholder="you@example.com"
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Password
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
-              />
+          {mode !== 'reset' && (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Password
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('reset');
+                      setError('');
+                      setSuccessMsg('');
+                    }}
+                    className="text-xs font-medium text-[#6D28D9] dark:text-[#A78BFA] hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {mode === 'signup' && (
-            <>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Select College
-                </label>
-                <select
-                  value={collegeId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setCollegeId(id);
-                    const c = colleges.find((col) => col.id === id);
-                    if (c) {
-                      setBranch(c.branches[0] || 'CSE');
-                      setAcademicYear(c.academicYears[0] || 'First Year');
-                    }
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Confirm Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
                 >
-                  {colleges.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.city})
-                    </option>
-                  ))}
-                </select>
+                  {showConfirmPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
               </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Branch
-                  </label>
-                  <select
-                    value={branch}
-                    onChange={(e) => setBranch(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm"
-                  >
-                    {(selectedCollege?.branches || ['CSE', 'IT', 'ECE']).map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Academic Year
-                  </label>
-                  <select
-                    value={academicYear}
-                    onChange={(e) => setAcademicYear(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] bg-[#FAF8FF] dark:bg-[#1C172B] text-sm"
-                  >
-                    {(selectedCollege?.academicYears || ['First Year', 'Second Year']).map((y) => (
-                      <option key={y} value={y}>
-                        {y}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </>
+            </div>
           )}
 
           {error && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs font-medium text-rose-700 dark:text-rose-300">
               {error}
+            </div>
+          )}
+
+          {successMsg && (
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs font-medium text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              {successMsg}
             </div>
           )}
 
@@ -282,44 +284,62 @@ export const AuthPage: React.FC = () => {
           >
             {submitting
               ? 'Please wait...'
+              : mode === 'reset'
+              ? 'Send Password Reset Link'
               : mode === 'login'
               ? 'Sign In to CampusVoice'
-              : 'Create Account & Join College'}
+              : 'Create Account'}
           </button>
+
+          {mode === 'reset' && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError('');
+                setSuccessMsg('');
+              }}
+              className="w-full text-xs font-semibold text-slate-500 hover:text-[#6D28D9]"
+            >
+              Back to Sign In
+            </button>
+          )}
         </form>
 
-        {/* Quick Demo Access */}
-        <div className="mt-6 pt-5 border-t border-[#E8E4F3] dark:border-[#2B2442]">
-          <div className="flex items-center justify-between mb-2.5">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[#6D28D9]" />
-              {isFirebaseMode ? 'Demo Accounts' : 'Instant Local Demo Mode'}
-            </span>
+        {/* Only shown if Firebase is NOT configured */}
+        {!isFirebaseMode && (
+          <div className="mt-6 pt-5 border-t border-[#E8E4F3] dark:border-[#2B2442]">
+            <div className="flex items-center justify-between mb-2.5">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#6D28D9]" />
+                Local Offline Preview (No Firebase Env)
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => handleDemo('student')}
+                className="py-2 px-2 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] hover:bg-[#F3EFFE] dark:hover:bg-[#241B3E] text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
+              >
+                Student
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDemo('admin')}
+                className="py-2 px-2 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] hover:bg-[#F3EFFE] dark:hover:bg-[#241B3E] text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
+              >
+                College Admin
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDemo('super_admin')}
+                className="py-2 px-2 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] hover:bg-[#F3EFFE] dark:hover:bg-[#241B3E] text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
+              >
+                Super Admin
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => handleDemo('student')}
-              className="py-2 px-2 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] hover:bg-[#F3EFFE] dark:hover:bg-[#241B3E] text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
-            >
-              Student
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDemo('admin')}
-              className="py-2 px-2 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] hover:bg-[#F3EFFE] dark:hover:bg-[#241B3E] text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
-            >
-              College Admin
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDemo('super_admin')}
-              className="py-2 px-2 rounded-xl border border-[#E8E4F3] dark:border-[#2B2442] hover:bg-[#F3EFFE] dark:hover:bg-[#241B3E] text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
-            >
-              Super Admin
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

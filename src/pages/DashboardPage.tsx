@@ -107,7 +107,8 @@ export const DashboardPage: React.FC = () => {
             {greeting}, {user?.name?.split(' ')[0] || 'Student'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {currentCollege?.name || 'Select a college'} · {user?.branch} · {user?.academicYear}
+            {currentCollege?.name || user?.collegeName || 'Select a college'} · {user?.branch} ·{' '}
+            {user?.academicYear}
           </p>
         </div>
         <button

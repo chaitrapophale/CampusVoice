@@ -95,8 +95,14 @@ export const askCampusAssistant = onCall(
       throw new HttpsError('unauthenticated', 'Please sign in to use CampusVoice AI.');
     }
 
+    // Strictly use verified Firebase Auth UID from request.auth
     const uid = request.auth.uid;
-    const { collegeId, query, language = 'en', conversationHistory = [] } = request.data as {
+    const {
+      collegeId,
+      query,
+      language = 'en',
+      conversationHistory = [],
+    } = request.data as {
       collegeId: string;
       query: string;
       language?: 'en' | 'hi';
@@ -105,14 +111,6 @@ export const askCampusAssistant = onCall(
 
     if (!collegeId || !query?.trim()) {
       throw new HttpsError('invalid-argument', 'collegeId and query are required.');
-    }
-
-    // Verify membership or super_admin
-    const userSnap = await db.collection('users').doc(uid).get();
-    const userRole = userSnap.data()?.role;
-    const memberSnap = await db.collection('collegeMembers').doc(`${collegeId}_${uid}`).get();
-    if (!memberSnap.exists && userRole !== 'super_admin') {
-      throw new HttpsError('permission-denied', 'You do not have access to this college community.');
     }
 
     const apiKey = geminiApiKey.value() || process.env.GEMINI_API_KEY;
@@ -131,14 +129,78 @@ export const askCampusAssistant = onCall(
       queryEmbedding = [];
     }
 
-    // Fetch authorized college records in parallel
-    const [officialSnap, noticesSnap, deadlinesSnap, resourcesSnap, postsSnap] = await Promise.all([
+    // Fetch authenticated user's PRIVATE data + SHARED college data in parallel
+    const [
+      userSnap,
+      userRemindersSubSnap,
+      userTimetableSnap,
+      userNotesSnap,
+      officialSnap,
+      noticesSnap,
+      deadlinesSnap,
+      resourcesSnap,
+      postsSnap,
+    ] = await Promise.all([
+      db.collection('users').doc(uid).get(),
+      db.collection('users').doc(uid).collection('personalReminders').get(),
+      db.collection('users').doc(uid).collection('timetable').get(),
+      db.collection('users').doc(uid).collection('personalNotes').get(),
       db.collection('officialDocuments').where('collegeId', '==', collegeId).where('status', '==', 'approved').limit(40).get(),
       db.collection('notices').where('collegeId', '==', collegeId).limit(30).get(),
       db.collection('deadlines').where('collegeId', '==', collegeId).limit(30).get(),
       db.collection('resources').where('collegeId', '==', collegeId).limit(50).get(),
       db.collection('posts').where('collegeId', '==', collegeId).limit(30).get(),
     ]);
+
+    const userData = userSnap.data();
+    const personalLines: string[] = [];
+    if (userData) {
+      personalLines.push(
+        `Student Profile: ${userData.name} | College: ${userData.collegeName} | Branch: ${userData.branch} | Year: ${userData.academicYear}`
+      );
+    }
+
+    personalLines.push('\n[PERSONAL ASSIGNMENTS, EXAMS, DEADLINES & REMINDERS]');
+    if (userRemindersSubSnap.empty) {
+      personalLines.push('No personal deadlines or assignments saved yet.');
+    } else {
+      userRemindersSubSnap.forEach((doc) => {
+        const d = doc.data();
+        personalLines.push(
+          `- "${d.title}" | Category: ${d.category || 'reminder'}${
+            d.subject ? ` | Subject: ${d.subject}` : ''
+          } | Due: ${d.dueDate} | Completed: ${d.completed ? 'Yes' : 'No'}${
+            d.notes ? ` | Notes: ${d.notes}` : ''
+          }`
+        );
+      });
+    }
+
+    personalLines.push('\n[PERSONAL TIMETABLE]');
+    if (userTimetableSnap.empty) {
+      personalLines.push('No timetable entries saved yet.');
+    } else {
+      userTimetableSnap.forEach((doc) => {
+        const d = doc.data();
+        personalLines.push(
+          `- ${d.day} ${d.startTime}-${d.endTime}: ${d.subject}${d.room ? ` (Room ${d.room})` : ''}`
+        );
+      });
+    }
+
+    personalLines.push('\n[PERSONAL NOTES & STUDY PLANS]');
+    if (userNotesSnap.empty) {
+      personalLines.push('No personal notes saved yet.');
+    } else {
+      userNotesSnap.forEach((doc) => {
+        const d = doc.data();
+        personalLines.push(
+          `- ${d.isStudyPlan ? '[Study Plan] ' : ''}"${d.title}"${
+            d.subject ? ` (${d.subject})` : ''
+          }: ${(d.content || '').slice(0, 350)}`
+        );
+      });
+    }
 
     type ScoredItem = {
       score: number;
@@ -153,7 +215,7 @@ export const askCampusAssistant = onCall(
       const text = `${d.title} ${d.category} ${d.department || ''} ${d.summary || ''} ${d.extractedText || ''}`;
       const sim = d.embedding && queryEmbedding.length ? cosineSimilarity(queryEmbedding, d.embedding) : 0;
       const kw = keywordScore(query, text);
-      const score = sim * 0.65 + kw * 0.35 + 0.12; // slight boost for official verified docs
+      const score = sim * 0.65 + kw * 0.35 + 0.12;
       scored.push({
         score,
         contextBlock: `[OFFICIAL DOCUMENT] Title: ${d.title} | Department: ${d.department || 'General'} | Content: ${(d.extractedText || d.summary || '').slice(0, 1200)}`,
@@ -246,31 +308,38 @@ export const askCampusAssistant = onCall(
       .sort((a, b) => b.score - a.score)
       .slice(0, 8);
 
-    const contextText = topItems.length
+    const collegeContext = topItems.length
       ? topItems.map((i, idx) => `(${idx + 1}) ${i.contextBlock}`).join('\n')
-      : 'No matching official documents, notices, deadlines, or community resources were found in this college.';
+      : 'No matching official documents, notices, or community resources found.';
 
-    const systemPrompt = `You are CampusVoice AI, a trusted academic and campus assistant for a specific college community.
+    const systemPrompt = `You are CampusVoice AI, an intelligent, context-aware academic and campus assistant.
 Strict Rules:
-1. Only answer using the retrieved context below. Never invent dates, deadlines, admission rules, or document contents.
-2. If information is missing from the retrieved context, clearly state that it is not available in the current college records.
-3. Explicitly distinguish between OFFICIAL COLLEGE SOURCES (Official Documents, Notices, Deadlines) and COMMUNITY-SHARED STUDENT RESOURCES (Notes, PYQs, Discussions).
-4. Respond in ${language === 'hi' ? 'Hindi (Devanagari script, clear and helpful)' : 'English'}.
-5. Cite relevant source titles concisely.`;
+1. For questions about the student's personal deadlines, assignments, timetable, or notes, ONLY use the retrieved Personal Student Data below. NEVER invent deadlines or claim something is saved when it is not.
+2. For questions about college policies, notices, or shared resources, use the retrieved College Context below and distinguish between OFFICIAL COLLEGE SOURCES and COMMUNITY-SHARED STUDENT RESOURCES.
+3. For general academic questions (concepts, programming help, study notes, revision plans), use your general academic knowledge and clearly note it as general academic guidance.
+4. Maintain conversational context across follow-up questions.
+5. Respond in ${language === 'hi' ? 'Hindi (Devanagari script)' : 'English'}.`;
 
     const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       systemInstruction: systemPrompt,
     });
 
-    const historyPrompt = conversationHistory
-      .slice(-6)
-      .map((m) => `${m.role === 'user' ? 'Student' : 'Assistant'}: ${m.content}`)
-      .join('\n');
+    const contents = conversationHistory.slice(-10).map((m) => ({
+      role: m.role === 'user' ? 'user' : 'model',
+      parts: [{ text: m.content }],
+    }));
 
-    const prompt = `${historyPrompt ? `Recent conversation:\n${historyPrompt}\n\n` : ''}Retrieved College Context:\n${contextText}\n\nStudent Question: ${query}`;
+    contents.push({
+      role: 'user',
+      parts: [
+        {
+          text: `Current Date: ${new Date().toISOString().slice(0, 10)}\n\n=== PERSONAL STUDENT DATA (Private to UID ${uid}) ===\n${personalLines.join('\n')}\n\n=== SHARED COLLEGE CONTEXT ===\n${collegeContext}\n\n=== STUDENT QUESTION ===\n${query}`,
+        },
+      ],
+    });
 
-    const completion = await model.generateContent(prompt);
+    const completion = await model.generateContent({ contents });
     const answer = completion.response.text();
 
     return {

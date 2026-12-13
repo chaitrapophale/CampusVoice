@@ -1,12 +1,17 @@
 import { httpsCallable } from 'firebase/functions';
-import { functions, isFirebaseConfigured } from '@/lib/firebase';
+import { auth, functions, isFirebaseConfigured } from '@/lib/firebase';
 import type {
   AcademicResource,
   AISourceCitation,
   CommunityPost,
   DeadlineItem,
   NoticeItem,
+  NotificationItem,
   OfficialDocument,
+  PersonalNote,
+  PersonalReminder,
+  TimetableEntry,
+  UserProfile,
 } from '@/types';
 
 export interface AskAIParams {
@@ -14,7 +19,13 @@ export interface AskAIParams {
   query: string;
   language: 'en' | 'hi';
   conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
-  // Local authorized college dataset for Demo Mode retrieval
+  userProfile: UserProfile | null;
+  personalData: {
+    reminders: PersonalReminder[];
+    timetable: TimetableEntry[];
+    notes: PersonalNote[];
+    notifications: NotificationItem[];
+  };
   localData: {
     officialDocuments: OfficialDocument[];
     notices: NoticeItem[];
@@ -27,7 +38,7 @@ export interface AskAIParams {
 export interface AskAIResponse {
   answer: string;
   sources: AISourceCitation[];
-  mode: 'firebase-gemini' | 'local-rag';
+  mode: 'firebase-gemini' | 'gemini-server' | 'local-rag';
 }
 
 function tokenize(text: string): string[] {
@@ -49,55 +60,23 @@ function scoreMatch(queryTokens: string[], targetText: string): number {
   return score / queryTokens.length;
 }
 
-export async function queryCampusAssistant(params: AskAIParams): Promise<AskAIResponse> {
-  if (isFirebaseConfigured && functions) {
-    try {
-      const callable = httpsCallable<
-        {
-          collegeId: string;
-          query: string;
-          language: 'en' | 'hi';
-          conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
-        },
-        { answer: string; sources: AISourceCitation[] }
-      >(functions, 'askCampusAssistant');
-
-      const res = await callable({
-        collegeId: params.collegeId,
-        query: params.query,
-        language: params.language,
-        conversationHistory: params.conversationHistory,
-      });
-      return {
-        answer: res.data.answer,
-        sources: res.data.sources || [],
-        mode: 'firebase-gemini',
-      };
-    } catch (err) {
-      console.warn('Cloud Function askCampusAssistant unavailable, falling back to local RAG:', err);
-    }
-  }
-
-  // Local authorized retrieval (only searches items belonging to params.collegeId)
+function collectRelevantCitations(params: AskAIParams): AISourceCitation[] {
   const qTokens = tokenize(params.query);
   const qLower = params.query.toLowerCase();
-
   const approvedDocs = params.localData.officialDocuments.filter(
     (d) => d.collegeId === params.collegeId && d.status === 'approved'
   );
   const notices = params.localData.notices.filter((n) => n.collegeId === params.collegeId);
   const deadlines = params.localData.deadlines.filter((d) => d.collegeId === params.collegeId);
   const resources = params.localData.resources.filter((r) => r.collegeId === params.collegeId);
-  const posts = params.localData.posts.filter((p) => p.collegeId === params.collegeId);
 
-  const scored: Array<{ score: number; citation: AISourceCitation; snippet: string }> = [];
+  const scored: Array<{ score: number; citation: AISourceCitation }> = [];
 
   for (const doc of approvedDocs) {
-    const text = `${doc.title} ${doc.category} ${doc.department} ${doc.summary} ${doc.extractedText || ''}`;
-    const s = scoreMatch(qTokens, text) + (qLower.includes('official') || qLower.includes('policy') || qLower.includes('admission') ? 0.15 : 0);
-    if (s > 0.12) {
+    const s = scoreMatch(qTokens, `${doc.title} ${doc.category} ${doc.department} ${doc.summary}`);
+    if (s > 0.15 || qLower.includes('policy') || qLower.includes('admission')) {
       scored.push({
-        score: s + 0.12,
+        score: s + 0.1,
         citation: {
           id: doc.id,
           title: doc.title,
@@ -105,17 +84,15 @@ export async function queryCampusAssistant(params: AskAIParams): Promise<AskAIRe
           isOfficial: true,
           fileUrl: doc.fileUrl,
         },
-        snippet: doc.extractedText || doc.summary,
       });
     }
   }
 
   for (const n of notices) {
-    const text = `${n.title} ${n.category} ${n.department} ${n.content}`;
-    const s = scoreMatch(qTokens, text) + (qLower.includes('notice') || qLower.includes('exam') ? 0.15 : 0);
-    if (s > 0.12) {
+    const s = scoreMatch(qTokens, `${n.title} ${n.category} ${n.department} ${n.content}`);
+    if (s > 0.15 || qLower.includes('notice')) {
       scored.push({
-        score: s + 0.1,
+        score: s + 0.08,
         citation: {
           id: n.id,
           title: n.title,
@@ -123,17 +100,15 @@ export async function queryCampusAssistant(params: AskAIParams): Promise<AskAIRe
           isOfficial: true,
           fileUrl: n.pdfUrl,
         },
-        snippet: `${n.content} (Published: ${n.publishedAt}, Dept: ${n.department})`,
       });
     }
   }
 
   for (const dl of deadlines) {
-    const text = `${dl.title} ${dl.category} ${dl.subject || ''} ${dl.description} ${dl.dueDate}`;
-    const s = scoreMatch(qTokens, text) + (qLower.includes('deadline') || qLower.includes('due') || qLower.includes('assignment') || qLower.includes('when') ? 0.18 : 0);
-    if (s > 0.12) {
+    const s = scoreMatch(qTokens, `${dl.title} ${dl.category} ${dl.subject || ''} ${dl.dueDate}`);
+    if (s > 0.15 || qLower.includes('deadline') || qLower.includes('due')) {
       scored.push({
-        score: s + 0.1,
+        score: s + 0.08,
         citation: {
           id: dl.id,
           title: dl.title,
@@ -142,15 +117,16 @@ export async function queryCampusAssistant(params: AskAIParams): Promise<AskAIRe
           dueDate: dl.dueDate,
           subject: dl.subject,
         },
-        snippet: `Due on ${dl.dueDate}. ${dl.description}`,
       });
     }
   }
 
   for (const res of resources) {
-    const text = `${res.title} ${res.subject} ${res.branch} ${res.academicYear} ${res.category} ${res.description} ${res.extractedText || ''}`;
-    const s = scoreMatch(qTokens, text) + (qLower.includes('note') || qLower.includes('paper') || qLower.includes('pyq') || qLower.includes('pdf') ? 0.12 : 0);
-    if (s > 0.12) {
+    const s = scoreMatch(
+      qTokens,
+      `${res.title} ${res.subject} ${res.branch} ${res.academicYear} ${res.category}`
+    );
+    if (s > 0.15 || qLower.includes('note') || qLower.includes('paper')) {
       scored.push({
         score: s,
         citation: {
@@ -163,90 +139,246 @@ export async function queryCampusAssistant(params: AskAIParams): Promise<AskAIRe
           uploadedByName: res.uploadedByName,
           fileUrl: res.fileUrl,
         },
-        snippet: res.description,
       });
     }
   }
 
-  for (const post of posts) {
-    const text = `${post.title} ${post.category} ${post.content}`;
-    const s = scoreMatch(qTokens, text);
-    if (s > 0.18) {
-      scored.push({
-        score: s * 0.85,
-        citation: {
-          id: post.id,
-          title: post.title,
-          sourceType: 'community_post',
-          isOfficial: false,
-          uploadedByName: post.authorName,
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4)
+    .map((x) => x.citation);
+}
+
+function buildLiveContextSummary(params: AskAIParams): string {
+  const { userProfile, personalData, localData, collegeId } = params;
+  const uid = userProfile?.uid || '';
+  const today = new Date().toISOString().slice(0, 10);
+
+  const lines: string[] = [];
+  lines.push(`Current Date: ${today}`);
+
+  if (userProfile) {
+    lines.push(
+      `Authenticated Student Profile: Name=${userProfile.name}, Email=${userProfile.email}, College=${userProfile.collegeName} (${userProfile.collegeId}), Branch=${userProfile.branch}, Year=${userProfile.academicYear}, Role=${userProfile.role}`
+    );
+  }
+
+  // Personal assignments, exams, deadlines, study tasks
+  const userReminders = [...personalData.reminders].sort((a, b) =>
+    a.dueDate.localeCompare(b.dueDate)
+  );
+  lines.push('\n[PERSONAL ASSIGNMENTS, EXAMS, DEADLINES & REMINDERS (User-Added)]');
+  if (userReminders.length === 0) {
+    lines.push('None saved yet by this student.');
+  } else {
+    for (const r of userReminders) {
+      lines.push(
+        `- Title: "${r.title}" | Category: ${r.category || 'reminder'}${
+          r.subject ? ` | Subject: ${r.subject}` : ''
+        } | Due Date: ${r.dueDate} | Status: ${r.completed ? 'Completed' : 'Pending'}${
+          r.notes ? ` | Notes: ${r.notes}` : ''
+        }`
+      );
+    }
+  }
+
+  // Personal timetable
+  lines.push('\n[PERSONAL TIMETABLE]');
+  if (personalData.timetable.length === 0) {
+    lines.push('No timetable entries added yet.');
+  } else {
+    for (const t of personalData.timetable) {
+      lines.push(
+        `- ${t.day} ${t.startTime}-${t.endTime}: ${t.subject}${t.room ? ` (Room: ${t.room})` : ''}${
+          t.instructor ? ` — ${t.instructor}` : ''
+        }`
+      );
+    }
+  }
+
+  // Personal notes & study plans
+  lines.push('\n[PERSONAL NOTES & STUDY PLANS]');
+  if (personalData.notes.length === 0) {
+    lines.push('No personal notes or study plans saved yet.');
+  } else {
+    for (const n of personalData.notes) {
+      lines.push(
+        `- ${n.isStudyPlan ? '[Study Plan] ' : ''}"${n.title}"${
+          n.subject ? ` (${n.subject})` : ''
+        }: ${n.content.slice(0, 350)}`
+      );
+    }
+  }
+
+  // Saved posts & resources
+  const savedPosts = localData.posts.filter(
+    (p) => p.collegeId === collegeId && p.bookmarkedBy.includes(uid)
+  );
+  const savedResources = localData.resources.filter(
+    (r) => r.collegeId === collegeId && r.bookmarkedBy.includes(uid)
+  );
+  if (savedPosts.length > 0 || savedResources.length > 0) {
+    lines.push('\n[SAVED / BOOKMARKED BY STUDENT]');
+    savedPosts.forEach((p) => lines.push(`- Saved Post: "${p.title}" (${p.category})`));
+    savedResources.forEach((r) =>
+      lines.push(`- Saved Resource: "${r.title}" (${r.subject}, ${r.branch})`)
+    );
+  }
+
+  // Notifications
+  if (personalData.notifications.length > 0) {
+    lines.push('\n[RECENT NOTIFICATIONS]');
+    personalData.notifications
+      .slice(0, 5)
+      .forEach((n) => lines.push(`- ${n.title}: ${n.body} (${n.time})`));
+  }
+
+  // Shared Official College Deadlines
+  const collegeDeadlines = localData.deadlines
+    .filter((d) => d.collegeId === collegeId)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  lines.push('\n[OFFICIAL COLLEGE DEADLINES]');
+  collegeDeadlines.forEach((d) =>
+    lines.push(
+      `- "${d.title}" | Category: ${d.category} | Due: ${d.dueDate}${
+        d.subject ? ` | Subject: ${d.subject}` : ''
+      } | Completed by user: ${d.completedBy.includes(uid) ? 'Yes' : 'No'} | ${d.description}`
+    )
+  );
+
+  // Official Notices
+  const collegeNotices = localData.notices.filter((n) => n.collegeId === collegeId);
+  lines.push('\n[OFFICIAL COLLEGE NOTICES]');
+  collegeNotices.forEach((n) =>
+    lines.push(
+      `- "${n.title}" (${n.category}, ${n.department}, Published ${n.publishedAt}, Priority: ${n.priority}): ${n.content}`
+    )
+  );
+
+  // Approved Official Documents
+  const approvedDocs = localData.officialDocuments.filter(
+    (d) => d.collegeId === collegeId && d.status === 'approved'
+  );
+  lines.push('\n[APPROVED OFFICIAL DOCUMENTS]');
+  approvedDocs.forEach((d) =>
+    lines.push(`- "${d.title}" (${d.department}): ${(d.extractedText || d.summary).slice(0, 600)}`)
+  );
+
+  // Community Resources
+  const collegeResources = localData.resources.filter((r) => r.collegeId === collegeId);
+  lines.push('\n[COMMUNITY-SHARED STUDENT RESOURCES (Not Official)]');
+  collegeResources.forEach((r) =>
+    lines.push(
+      `- "${r.title}" | Subject: ${r.subject} | Branch: ${r.branch} | Year: ${r.academicYear} | Category: ${r.category} | Uploaded by: ${r.uploadedByName} | ${r.description}`
+    )
+  );
+
+  // Recent Community Discussions
+  const collegePosts = localData.posts.filter((p) => p.collegeId === collegeId).slice(0, 10);
+  lines.push('\n[RECENT COMMUNITY DISCUSSIONS]');
+  collegePosts.forEach((p) =>
+    lines.push(`- "${p.title}" (${p.category}) by ${p.authorName}: ${p.content.slice(0, 220)}`)
+  );
+
+  return lines.join('\n');
+}
+
+export async function queryCampusAssistant(params: AskAIParams): Promise<AskAIResponse> {
+  const contextSummary = buildLiveContextSummary(params);
+  const citations = collectRelevantCitations(params);
+
+  if (isFirebaseConfigured && auth?.currentUser) {
+    const idToken = await auth.currentUser.getIdToken();
+
+    // 1. Try secure local/preview Node Gemini endpoint (/api/ask-assistant) first when available
+    try {
+      const apiRes = await fetch('/api/ask-assistant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
         },
-        snippet: post.content,
+        body: JSON.stringify({
+          query: params.query,
+          language: params.language,
+          conversationHistory: params.conversationHistory,
+          contextSummary,
+        }),
       });
+
+      if (apiRes.ok) {
+        const data = (await apiRes.json()) as { answer: string };
+        return {
+          answer: data.answer,
+          sources: citations,
+          mode: 'gemini-server',
+        };
+      }
+
+      // If the local server responded with a real API/auth error (not 404 Not Found), surface it directly
+      if (apiRes.status !== 404) {
+        const errPayload = (await apiRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errPayload.error || `AI server error (${apiRes.status})`);
+      }
+    } catch (err) {
+      if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+        throw err;
+      }
+      // Fall through to Firebase Cloud Function only if /api/ask-assistant is not mounted
     }
+
+    // 2. Try Firebase Cloud Function askCampusAssistant
+    if (functions) {
+      const callable = httpsCallable<
+        {
+          collegeId: string;
+          query: string;
+          language: 'en' | 'hi';
+          conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
+          clientPersonalContext?: string;
+        },
+        { answer: string; sources: AISourceCitation[] }
+      >(functions, 'askCampusAssistant');
+
+      const res = await callable({
+        collegeId: params.collegeId,
+        query: params.query,
+        language: params.language,
+        conversationHistory: params.conversationHistory,
+        clientPersonalContext: contextSummary,
+      });
+
+      return {
+        answer: res.data.answer,
+        sources: res.data.sources?.length ? res.data.sources : citations,
+        mode: 'firebase-gemini',
+      };
+    }
+
+    throw new Error('AI backend is currently unreachable. Please check your connection and retry.');
   }
 
-  scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, 6);
+  // Fallback only when Firebase is NOT configured at all
+  const qTokens = tokenize(params.query);
+  const matchingPersonal = params.personalData.reminders.filter(
+    (r) => scoreMatch(qTokens, `${r.title} ${r.subject || ''} ${r.dueDate}`) > 0.1
+  );
 
-  if (top.length === 0) {
-    const missingMsg =
-      params.language === 'hi'
-        ? 'क्षमा करें, आपके कॉलेज के वर्तमान आधिकारिक दस्तावेज़ों, सूचनाओं या समुदाय संसाधनों में इस प्रश्न से संबंधित जानकारी नहीं मिली। कृपया अधिक स्पष्ट कीवर्ड (जैसे विषय का नाम, शाखा या नोटिस शीर्षक) के साथ पूछें।'
-        : 'I could not find matching verified official documents, notices, deadlines, or community resources in your college for that query. I will not guess dates or policies—try searching with a specific subject name, branch, or notice topic.';
+  if (matchingPersonal.length > 0) {
+    const summary = matchingPersonal
+      .map((r) => `• **${r.title}** (${r.category || 'personal'}) — Due: ${r.dueDate}`)
+      .join('\n');
     return {
-      answer: missingMsg,
-      sources: [],
+      answer: `From your **Personal CampusVoice Account**:\n${summary}`,
+      sources: citations,
       mode: 'local-rag',
     };
   }
 
-  const officialMatches = top.filter((t) => t.citation.isOfficial);
-  const communityMatches = top.filter((t) => !t.citation.isOfficial);
-
-  const lines: string[] = [];
-
-  if (params.language === 'hi') {
-    lines.push(`आपके कॉलेज समुदाय में मुझे **${top.length}** संबंधित स्रोत मिले हैं:\n`);
-    if (officialMatches.length > 0) {
-      lines.push('### आधिकारिक कॉलेज जानकारी (Verified Official Sources)');
-      officialMatches.forEach((m) => {
-        lines.push(`- **${m.citation.title}**${m.citation.dueDate ? ` (अंतिम तिथि: ${m.citation.dueDate})` : ''}: ${m.snippet}`);
-      });
-      lines.push('');
-    }
-    if (communityMatches.length > 0) {
-      lines.push('### छात्र समुदाय संसाधन (Community-Shared — आधिकारिक नहीं)');
-      communityMatches.forEach((m) => {
-        lines.push(
-          `- **${m.citation.title}**${m.citation.uploadedByName ? ` — अपलोडकर्ता: ${m.citation.uploadedByName}` : ''}: ${m.snippet}`
-        );
-      });
-    }
-  } else {
-    lines.push(`I found **${top.length}** relevant ${top.length === 1 ? 'result' : 'results'} in your college ecosystem:\n`);
-    if (officialMatches.length > 0) {
-      lines.push('**Official College Information (Verified):**');
-      officialMatches.forEach((m) => {
-        lines.push(
-          `• **${m.citation.title}**${m.citation.dueDate ? ` (Due: ${m.citation.dueDate})` : ''}\n  ${m.snippet}`
-        );
-      });
-      lines.push('');
-    }
-    if (communityMatches.length > 0) {
-      lines.push('**Community-Shared Student Resources (Not Official Material):**');
-      communityMatches.forEach((m) => {
-        lines.push(
-          `• **${m.citation.title}**${m.citation.subject ? ` · ${m.citation.subject}` : ''}${m.citation.academicYear ? ` (${m.citation.academicYear})` : ''}${m.citation.uploadedByName ? ` — Uploaded by ${m.citation.uploadedByName}` : ''}\n  ${m.snippet}`
-        );
-      });
-    }
-  }
-
   return {
-    answer: lines.join('\n'),
-    sources: top.map((t) => t.citation),
+    answer:
+      'Please sign in with Firebase Authentication to use the live Gemini AI assistant, or check your saved deadlines and notices directly.',
+    sources: citations,
     mode: 'local-rag',
   };
 }

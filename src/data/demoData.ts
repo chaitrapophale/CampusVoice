@@ -1,3 +1,4 @@
+import { ADDITIONAL_COLLEGES } from './academicOptions';
 import type {
   AcademicResource,
   AIConversation,
@@ -42,9 +43,10 @@ export const DEFAULT_YEARS = [
   'Second Year',
   'Third Year',
   'Fourth Year',
+  'Fifth Year',
 ];
 
-export const DEMO_COLLEGES: College[] = [
+const CORE_COLLEGES: College[] = [
   {
     id: 'college-nit-trichy',
     name: 'National Institute of Technology, Tiruchirappalli',
@@ -94,6 +96,8 @@ export const DEMO_COLLEGES: College[] = [
     verified: true,
   },
 ];
+
+export const DEMO_COLLEGES: College[] = [...CORE_COLLEGES, ...ADDITIONAL_COLLEGES];
 
 export const DEMO_INVITATIONS: Invitation[] = [
   {

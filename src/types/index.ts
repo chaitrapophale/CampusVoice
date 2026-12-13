@@ -8,8 +8,11 @@ export interface UserProfile {
   role: UserRole;
   collegeId: string;
   collegeName: string;
+  educationCategory?: string;
+  course?: string;
   branch: string;
   academicYear: string;
+  onboardingCompleted?: boolean;
   avatarUrl?: string;
   guidelinesAccepted: boolean;
   guidelinesAcceptedAt?: string;
@@ -181,15 +184,48 @@ export interface DeadlineItem {
   sourceTitle?: string;
 }
 
+export type PersonalItemCategory =
+  | 'assignment'
+  | 'exam'
+  | 'project'
+  | 'event'
+  | 'study_task'
+  | 'reminder';
+
 export interface PersonalReminder {
   id: string;
   userId: string;
   collegeId: string;
   title: string;
+  category?: PersonalItemCategory;
+  subject?: string;
   dueDate: string; // YYYY-MM-DD
   notes?: string;
   completed: boolean;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface TimetableEntry {
+  id: string;
+  userId: string;
+  day: 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
+  startTime: string;
+  endTime: string;
+  subject: string;
+  room?: string;
+  instructor?: string;
+}
+
+export interface PersonalNote {
+  id: string;
+  userId: string;
+  title: string;
+  subject?: string;
+  content: string;
+  isStudyPlan?: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AISourceCitation {
